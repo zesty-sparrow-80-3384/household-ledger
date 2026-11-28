@@ -98,6 +98,21 @@ export function renderPlan(doc, income, amounts) {
         : '—',
     );
   }
+  // The allocation donut: each group's arc is its share of take-home pay,
+  // drawn from the top clockwise. The pale track underneath is the money
+  // with no job yet (the unassigned remainder).
+  const CIRC = 2 * Math.PI * 48;
+  let arcStart = 0;
+  for (const group of ['needs', 'wants', 'savings']) {
+    const arc = doc.getElementById(`donut-${group}`);
+    const len = plan.shares[group] * CIRC;
+    if (arc) {
+      arc.setAttribute('stroke-dasharray', `${Math.max(0, len).toFixed(2)} ${CIRC.toFixed(2)}`);
+      arc.setAttribute('stroke-dashoffset', (-arcStart).toFixed(2));
+    }
+    set(`donut-${group}-label`, `${Math.round(plan.shares[group] * 100)}% · ${fmt(plan.groups[group])}`);
+    arcStart += len;
+  }
   return plan;
 }
 

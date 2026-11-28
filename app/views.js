@@ -119,6 +119,22 @@ export function plannerView() {
   <div><span>Savings rate</span><strong id="plan-savings-rate">—</strong></div>
 </div>
 <p id="plan-verdict" class="verdict" role="status">—</p>
+<figure class="allocation-chart" aria-label="Where the take-home pay goes">
+  <svg id="donut" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Donut chart of needs, wants and savings as shares of take-home pay">
+    <circle cx="60" cy="60" r="48" fill="none" stroke="#d8d2c2" stroke-width="18"/>
+    <circle id="donut-needs" cx="60" cy="60" r="48" fill="none" stroke="#23281f" stroke-width="18" stroke-dasharray="0 301.59" transform="rotate(-90 60 60)"/>
+    <circle id="donut-wants" cx="60" cy="60" r="48" fill="none" stroke="#b45309" stroke-width="18" stroke-dasharray="0 301.59" transform="rotate(-90 60 60)"/>
+    <circle id="donut-savings" cx="60" cy="60" r="48" fill="none" stroke="#2e6b4f" stroke-width="18" stroke-dasharray="0 301.59" transform="rotate(-90 60 60)"/>
+  </svg>
+  <figcaption>
+    <ul class="donut-legend">
+      <li><span class="swatch needs"></span>Needs <strong id="donut-needs-label">—</strong></li>
+      <li><span class="swatch wants"></span>Wants <strong id="donut-wants-label">—</strong></li>
+      <li><span class="swatch savings"></span>Savings <strong id="donut-savings-label">—</strong></li>
+    </ul>
+    <p class="donut-note">Shares of take-home pay. The pale ring is money with no job yet.</p>
+  </figcaption>
+</figure>
 ${sections}
 <p class="fine-print">The 50/30/20 targets are 50% needs, 30% wants, 20% savings (Warren &amp; Tyagi, <cite>All Your Worth</cite>, 2005). They are a guide, not a law — expensive housing pushes needs above 50% for most households, and the planner says so plainly instead of hiding it.</p>`;
 }
