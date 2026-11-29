@@ -1,167 +1,161 @@
-// Household Ledger — the budget planner: the arithmetic and the controls.
-// Pure functions first (computePlan, groupTotals, savingsRate), then the
-// DOM binding that wires them to the planner page. Nothing here touches
-// the network; every number comes from budget-data.js or the page's inputs.
+// Live budget planner: editable categories, presets, verdict and donut.
+// Reads the story data, renders the category rows, and recomputes on every edit.
+import { dollars, dollarsSigned, pct } from "./money.js";
+import { STORY, CATEGORIES, GROUP_LABELS, GROUP_COLORS, plannedTotal, groupTotals } from "./story.js";
 
-import { CATEGORIES, GROUP_LABELS, PRESETS, TARGETS } from './budget-data.js';
+const state = {
+  income: STORY.income,
+  cats: CATEGORIES.map((c) => ({ ...c })),
+};
 
-// Money formatting: whole dollars, US style, no cents in the plan view.
-export function fmt(amount) {
-  const n = Math.round(Number(amount) || 0);
-  const sign = n < 0 ? '−' : '';
-  return `${sign}$${Math.abs(n).toLocaleString('en-US')}`;
+// 50/30/20 on the current income, split across the story's own categories.
+function presetFifty() {
+  const inc = state.income;
+  const needs = Math.round(inc * 0.5);
+  const wants = Math.round(inc * 0.3);
+  const saving = inc - needs - wants;
+  return { needs, wants, saving };
 }
 
-// One category amount, clamped to a sane range (0 to $99,999 a month).
-export function cleanAmount(value) {
-  const n = Math.floor(Number(value) || 0);
-  return Math.min(99999, Math.max(0, n));
-}
-
-// The plan's arithmetic. Takes take-home pay and a map of category id to
-// monthly amount, and returns everything the page shows: per-group totals
-// and shares, the total planned, what is left unassigned, and the savings
-// rate. A negative remainder means the plan spends more than the pay.
-export function computePlan(income, amounts) {
-  const pay = cleanAmount(income);
-  const groups = { needs: 0, wants: 0, savings: 0 };
-  for (const c of CATEGORIES) {
-    groups[c.group] += cleanAmount(amounts[c.id]);
-  }
-  const planned = groups.needs + groups.wants + groups.savings;
-  const remaining = pay - planned;
-  const savingsRate = pay > 0 ? groups.savings / pay : 0;
-  const shares = {
-    needs: pay > 0 ? groups.needs / pay : 0,
-    wants: pay > 0 ? groups.wants / pay : 0,
-    savings: savingsRate,
-  };
-  return { pay, groups, planned, remaining, savingsRate, shares };
-}
-
-// How far a group's share sits from its 50/30/20 target, in percentage
-// points. Positive means over target.
-export function targetGap(share, group) {
-  return Math.round((share - TARGETS[group]) * 100);
-}
-
-// The plan's one-line verdict, for the summary strip at the top of the
-// planner page.
-export function planVerdict(plan) {
-  if (plan.pay <= 0) return 'Enter your take-home pay above and the plan comes alive.';
-  if (plan.remaining < 0) {
-    return `Over budget by ${fmt(-plan.remaining)} a month. Trim a want first — that is what wants are for.`;
-  }
-  if (plan.remaining === 0) return 'Zero-based: every dollar has a job. That is the whole method, working.';
-  if (plan.savingsRate >= 0.2) {
-    return `${fmt(plan.remaining)} a month is still unassigned. Give it a job — extra debt payment is the highest-return job there is.`;
-  }
-  return `${fmt(plan.remaining)} a month is still unassigned, and savings are below 20%. Send the unassigned money to savings first.`;
-}
-
-// A preset's amounts for a given income, as a plain id-to-amount map.
-export function presetAmounts(presetId, income) {
-  const preset = PRESETS.find((p) => p.id === presetId);
-  if (!preset) return null;
-  return preset.build(cleanAmount(income));
-}
-
-// --- DOM binding: wires the planner page's inputs to the arithmetic. ---
-
-// Renders the three group bars and the totals line into the planner page.
-// Called on every input change, so the page is always live.
-export function renderPlan(doc, income, amounts) {
-  const plan = computePlan(income, amounts);
-  const set = (id, text) => {
-    const el = doc.getElementById(id);
-    if (el) el.textContent = text;
-  };
-  set('plan-pay', fmt(plan.pay));
-  set('plan-planned', fmt(plan.planned));
-  set('plan-remaining', fmt(plan.remaining));
-  set('plan-savings-rate', `${Math.round(plan.savingsRate * 100)}%`);
-  set('plan-verdict', planVerdict(plan));
-  const remainingEl = doc.getElementById('plan-remaining');
-  if (remainingEl) {
-    remainingEl.classList.toggle('over', plan.remaining < 0);
-    remainingEl.classList.toggle('good', plan.remaining >= 0 && plan.pay > 0);
-  }
-  for (const group of ['needs', 'wants', 'savings']) {
-    const bar = doc.getElementById(`bar-${group}`);
-    if (bar) bar.style.width = `${Math.min(100, Math.round(plan.shares[group] * 100))}%`;
-    set(`total-${group}`, fmt(plan.groups[group]));
-    const gap = targetGap(plan.shares[group], group);
-    set(
-      `gap-${group}`,
-      plan.pay > 0
-        ? `${Math.round(plan.shares[group] * 100)}% of pay — target ${Math.round(TARGETS[group] * 100)}% (${gap >= 0 ? '+' : ''}${gap} pts)`
-        : '—',
+function applyPreset(kind) {
+  if (kind === "current") {
+    state.cats = CATEGORIES.map((c) => ({ ...c }));
+    state.income = STORY.income;
+  } else if (kind === "fifty") {
+    const split = presetFifty();
+    // Scale the story's groups to the 50/30/20 split, keeping each category's
+    // share inside its group.
+    const groups = groupTotals(CATEGORIES);
+    state.cats = CATEGORIES.map((c) => ({
+      ...c,
+      amount: Math.round((c.amount / groups[c.group]) * split[c.group]),
+    }));
+  } else if (kind === "payfirst") {
+    // Save 10% first, then scale the rest of the plan to what is left.
+    const saving = Math.round(state.income * 0.1);
+    const rest = state.income - saving;
+    const nonSaving = plannedTotal(CATEGORIES) - 400;
+    state.cats = CATEGORIES.map((c) =>
+      c.name === "Savings"
+        ? { ...c, amount: saving }
+        : { ...c, amount: Math.round((c.amount / nonSaving) * rest) }
     );
   }
-  // The allocation donut: each group's arc is its share of take-home pay,
-  // drawn from the top clockwise. The pale track underneath is the money
-  // with no job yet (the unassigned remainder).
-  const CIRC = 2 * Math.PI * 48;
-  let arcStart = 0;
-  for (const group of ['needs', 'wants', 'savings']) {
-    const arc = doc.getElementById(`donut-${group}`);
-    const len = plan.shares[group] * CIRC;
-    if (arc) {
-      arc.setAttribute('stroke-dasharray', `${Math.max(0, len).toFixed(2)} ${CIRC.toFixed(2)}`);
-      arc.setAttribute('stroke-dashoffset', (-arcStart).toFixed(2));
-    }
-    set(`donut-${group}-label`, `${Math.round(plan.shares[group] * 100)}% · ${fmt(plan.groups[group])}`);
-    arcStart += len;
-  }
-  return plan;
+  renderPlanner();
 }
 
-// Binds the planner page: income input, one number input per category,
-// the preset buttons, and the reset button. Returns a function that reads
-// the current amounts from the page.
-export function bindPlanner(doc, onChange) {
-  const incomeInput = doc.getElementById('income');
-  const amountInputs = {};
-  for (const c of CATEGORIES) {
-    const el = doc.getElementById(`amount-${c.id}`);
-    if (el) amountInputs[c.id] = el;
-  }
-  function readAmounts() {
-    const amounts = {};
-    for (const c of CATEGORIES) {
-      amounts[c.id] = cleanAmount(amountInputs[c.id] ? amountInputs[c.id].value : 0);
-    }
-    return amounts;
-  }
-  function refresh() {
-    const income = incomeInput ? cleanAmount(incomeInput.value) : 0;
-    onChange(income, readAmounts());
-  }
-  if (incomeInput) incomeInput.addEventListener('input', refresh);
-  for (const el of Object.values(amountInputs)) el.addEventListener('input', refresh);
-  const presetButtons = doc.querySelectorAll('[data-preset]');
-  for (const btn of presetButtons) {
-    btn.addEventListener('click', () => {
-      const income = incomeInput ? cleanAmount(incomeInput.value) : 0;
-      const amounts = presetAmounts(btn.getAttribute('data-preset'), income);
-      if (!amounts) return;
-      for (const c of CATEGORIES) {
-        if (amountInputs[c.id]) amountInputs[c.id].value = amounts[c.id];
-      }
-      refresh();
-    });
-  }
-  const reset = doc.getElementById('reset-plan');
-  if (reset) {
-    reset.addEventListener('click', () => {
-      if (incomeInput) incomeInput.value = 6800;
-      for (const c of CATEGORIES) {
-        if (amountInputs[c.id]) amountInputs[c.id].value = c.amount;
-      }
-      refresh();
-    });
-  }
-  return { readAmounts, refresh };
+function donutArcs(groups, total) {
+  const radius = 80;
+  const circ = 2 * Math.PI * radius;
+  let offset = 0;
+  return Object.keys(groups).map((key) => {
+    const frac = total > 0 ? groups[key] / total : 0;
+    const arc = { key, frac, dash: frac * circ, offset };
+    offset += frac * circ;
+    return arc;
+  });
 }
 
-export { GROUP_LABELS };
+export function renderPlanner() {
+  const list = document.getElementById("cat-list");
+  const incomeInput = document.getElementById("income-input");
+  incomeInput.value = String(state.income);
+
+  list.innerHTML = "";
+  for (const cat of state.cats) {
+    const row = document.createElement("div");
+    row.className = "cat-row";
+    const label = document.createElement("label");
+    label.textContent = cat.name + " (" + GROUP_LABELS[cat.group].toLowerCase() + ")";
+    label.htmlFor = "cat-" + cat.name.replace(/[^a-z0-9]+/gi, "-");
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = "0";
+    input.step = "5";
+    input.id = label.htmlFor;
+    input.value = String(cat.amount);
+    input.setAttribute("aria-label", cat.name + " monthly amount in dollars");
+    input.addEventListener("input", () => {
+      cat.amount = Math.max(0, Number(input.value) || 0);
+      refreshTotals();
+    });
+    const share = document.createElement("span");
+    share.className = "pct";
+    share.dataset.for = cat.name;
+    row.append(label, input, share);
+    list.appendChild(row);
+  }
+
+  incomeInput.oninput = () => {
+    state.income = Math.max(0, Number(incomeInput.value) || 0);
+    refreshTotals();
+  };
+
+  document.querySelectorAll(".preset").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll(".preset").forEach((b) => b.classList.remove("on"));
+      btn.classList.add("on");
+      applyPreset(btn.dataset.preset);
+    };
+  });
+
+  refreshTotals();
+}
+
+function refreshTotals() {
+  const total = plannedTotal(state.cats);
+  const left = state.income - total;
+  const groups = groupTotals(state.cats);
+
+  document.getElementById("planner-total").textContent = dollars(total);
+  const leftEl = document.getElementById("planner-left");
+  leftEl.textContent = dollarsSigned(left);
+
+  const verdict = document.getElementById("planner-verdict");
+  if (left < 0) {
+    verdict.textContent =
+      "Over budget by " + dollars(-left) + " — trim a wants line, or the month ends in the red.";
+    verdict.className = "planner-verdict bad";
+  } else if (left === 0) {
+    verdict.textContent = "Exactly balanced — every dollar has a job, none left over.";
+    verdict.className = "planner-verdict good";
+  } else {
+    verdict.textContent =
+      "On track — " + dollars(left) + " left. Send it to savings before it gets spent.";
+    verdict.className = "planner-verdict good";
+  }
+
+  // Donut: one arc per group, drawn as stroked circle segments.
+  const svg = document.getElementById("donut");
+  const arcs = donutArcs(groups, total);
+  const circ = 2 * Math.PI * 80;
+  svg.innerHTML = arcs
+    .map(
+      (a) =>
+        `<circle cx="100" cy="100" r="80" fill="none" stroke="${GROUP_COLORS[a.key]}" ` +
+        `stroke-width="34" stroke-dasharray="${a.dash.toFixed(1)} ${(circ - a.dash).toFixed(1)}" ` +
+        `stroke-dashoffset="${(-a.offset).toFixed(1)}" transform="rotate(-90 100 100)"/>`
+    )
+    .join("");
+  document.getElementById("donut-pct").textContent =
+    pct(total, state.income) + "%";
+
+  const legend = document.getElementById("split-legend");
+  legend.innerHTML = Object.keys(groups)
+    .map(
+      (key) =>
+        `<li><span class="swatch" style="background:${GROUP_COLORS[key]}"></span>` +
+        `${GROUP_LABELS[key]}<b>${dollars(groups[key])} · ${pct(groups[key], total)}%</b></li>`
+    )
+    .join("");
+
+  // Per-category share of income, shown beside each row.
+  document.querySelectorAll(".pct").forEach((el) => {
+    const cat = state.cats.find((c) => c.name === el.dataset.for);
+    if (cat) el.textContent = pct(cat.amount, state.income) + "% of pay";
+  });
+}
+
+export function currentPlan() {
+  return { income: state.income, cats: state.cats.map((c) => ({ ...c })) };
+}
